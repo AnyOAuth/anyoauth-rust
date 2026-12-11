@@ -1,6 +1,6 @@
 {
-  "version": "0.1.0",
-  "schemaSha256": "1b99cb23da24b2aa0af33d45aadf907de460185671bc29fa61402450e390d6a2",
+  "version": "0.2.0",
+  "schemaSha256": "6b9e0329c737882d7c8af2dec298db7337c4bcbbd908489d30f0659bb979c7f9",
   "generatorVersion": "1",
   "target": "rust",
   "files": [
@@ -11,6 +11,8 @@
     "LICENSE",
     "README.md",
     "contract.json",
+    "schema.json",
+    "sdk.json",
     "src/lib.rs",
     "test/conformance/check.mjs",
     "test/conformance/main.rs",

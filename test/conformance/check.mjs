@@ -34,7 +34,10 @@ try{
  for(const p of [{provider:'other'},{state:'short'},{codeChallenge:'bad'},{redirectUri:'https://app.example/callback?x=1'},{redirectUri:'http://example.com/callback'},{redirectUri:'https://user:pass@app.example/callback'},{redirectUri:'https://app.example/callback#'}])await failure('authorizationUrl',{...auth,...p});
  await success('authorizationUrl',{...auth,provider:'github',redirectUri:'http://[::1]:1234/callback'});
  await failure('authorizationUrl',{...auth,redirectUri:'https://app.example/'+ 'a'.repeat(2048)});
- await success('validateCallback',callback,{code:'test-code',state:callback.state});
+  await success('validateCallback',callback,{code:'test-code',state:callback.state});
+  const publicAttempt=await success('createLoginAttempt');assert.equal(publicAttempt.codeChallenge,createHash('sha256').update(publicAttempt.codeVerifier).digest('base64url'));
+  assert.equal(await success('createLoginURL',auth),url);
+  await success('validateLoginCallback',callback,{code:'test-code',state:callback.state});
  await success('validateCallback',{...callback,callbackUrl:'https://app.example/callback?error=access_denied&state='+callback.state},{error:'access_denied',state:callback.state});
  await failure('validateCallback',{...callback,callbackUrl:callback.callbackUrl+'&%73tate='+callback.state});
  await failure('validateCallback',{...callback,callbackUrl:callback.callbackUrl+'&other=%ZZ'});
@@ -46,7 +49,31 @@ try{
    assert.match(req.headers['user-agent'],/^AnyOAuth-[a-z]+\/[0-9.]+$/,'Honest SDK product identifier');
    if(op.auth==='client'){assert.equal(req.headers.authorization,undefined);assert.match(req.headers['content-type'],/^application\/json/);assert.deepEqual(JSON.parse(req.raw),{grant_type:'authorization_code',client_id:'client +/&',client_secret:'test-secret',code:exchange.code,redirect_uri:exchange.redirectUri,code_verifier:verifier});}else{assert.equal(req.raw,'');assert.equal(req.headers.authorization,op.auth==='bearer'?'Bearer '+token:undefined);}
  }
- // Exercise every schema-required property, including nullable properties being absent.
+  const sessionKey='s'.repeat(43),cleanParams={sessionKey,redirectUri:exchange.redirectUri};
+  for(const[action,params,body]of [['createLoginSession',{...cleanParams,provider:'google'},{authorization_url:baseUrl+'/auth/login/aol_'+'l'.repeat(43),expires_in:600}],['loginResult',cleanParams,{status:'pending'}],['loginResult',cleanParams,{status:'succeeded',profile}],['loginResult',cleanParams,{status:'failed',error:'access_denied'}]]){
+    const op=contract.operations[action];requests=[];scenario={status:200,body};await success(action,params,body);assert.equal(requests.length,1);const req=requests[0];assert.equal(req.method,'POST');assert.equal(req.path,op.path);assert.equal(req.headers.authorization,undefined);
+    assert.deepEqual(JSON.parse(req.raw),{client_id:'client +/&',client_secret:'test-secret',session_key:sessionKey,redirect_uri:exchange.redirectUri,...(action==='createLoginSession'?{provider:'google'}:{})});
+  }
+  for(const action of ['createLoginSession','loginResult']){requests=[];await failure(action,{...cleanParams,provider:'google',sessionKey:'short'});assert.equal(requests.length,0);}
+  scenario={status:200,body:{authorization_url:baseUrl+'/auth/login/aol_'+'l'.repeat(43),expires_in:600}};requests=[];
+  const started=await success('startLogin',{provider:'github',redirectUri:exchange.redirectUri});
+  assert.equal(started.url,scenario.body.authorization_url);assert.deepEqual(Object.keys(started).sort(),['loginAttempt','url']);
+  assert.match(started.loginAttempt.sessionKey,/^[A-Za-z0-9_-]{43}$/);assert.equal(started.loginAttempt.redirectUri,exchange.redirectUri);
+  assert.ok(started.loginAttempt.expiresAt>Math.floor(Date.now()/1000));assert.ok(started.loginAttempt.expiresAt<=Math.floor(Date.now()/1000)+600);
+  assert.deepEqual(JSON.parse(requests[0].raw),{client_id:'client +/&',client_secret:'test-secret',session_key:started.loginAttempt.sessionKey,provider:'github',redirect_uri:exchange.redirectUri});
+  const secondStarted=await success('startLogin',{provider:'google',redirectUri:exchange.redirectUri});assert.notEqual(secondStarted.loginAttempt.sessionKey,started.loginAttempt.sessionKey);
+  for(const body of [{status:'pending'},{status:'succeeded',profile},{status:'failed',error:'access_denied'}]){
+    scenario={status:200,body};requests=[];await success('completeLogin',{loginAttempt:started.loginAttempt},body);
+    assert.equal(requests.length,1);assert.equal(requests[0].path,'/v1/login/result');assert.deepEqual(JSON.parse(requests[0].raw),{client_id:'client +/&',client_secret:'test-secret',session_key:started.loginAttempt.sessionKey,redirect_uri:exchange.redirectUri});
+  }
+  for(const body of [{status:'succeeded'},{status:'failed'},{status:'succeeded',profile:{...profile,subject:null}}]){scenario={status:200,body};await failure('completeLogin',{loginAttempt:started.loginAttempt},200,'protocol_error');}
+  for(const loginAttempt of [null,{}, {...started.loginAttempt,sessionKey:'short'}, {...started.loginAttempt,expiresAt:0}, {...started.loginAttempt,expiresAt:'future'}]){requests=[];await failure('completeLogin',{loginAttempt});assert.equal(requests.length,0);}
+  for(const params of [{provider:'other',redirectUri:exchange.redirectUri},{provider:'github',redirectUri:exchange.redirectUri+'?x=1'}]){requests=[];await failure('startLogin',params);assert.equal(requests.length,0);}
+  scenario={status:400,body:{error:'request_failed',message:'Already consumed'}};requests=[];await failure('completeLogin',{loginAttempt:started.loginAttempt},400,'request_failed');assert.equal(requests.length,1);
+  for(const [action,body,params,status] of [['getProfile',profile,{accessToken:token},200],['getProviders',providers,{},200],['revokeProfileToken',null,{accessToken:token},204]]){scenario={status,body};await success(action,params,body);}
+  scenario={status:200,body:{status:'succeeded',profile:{...profile,provider:'invalid'}}};await failure('loginResult',cleanParams,200,'protocol_error');
+  scenario={status:200,body:{status:'unknown'}};await failure('loginResult',cleanParams,200,'protocol_error');
+  // Exercise every schema-required property, including nullable properties being absent.
  for(const[action,params,valid]of [['exchangeCode',exchange,tokenResponse],['profile',{accessToken:token},profile],['providers',{},providers]]){
   const op=contract.operations[action];let s=contract.schemas[op.responseSchema];if(s.type==='array')s=contract.schemas[s.items.$ref.split('/').at(-1)];
   for(const key of s.required){const obj=structuredClone(Array.isArray(valid)?valid[0]:valid);delete obj[key];scenario={status:200,body:Array.isArray(valid)?[obj]:obj};await failure(action,params,200,'protocol_error');}
@@ -73,7 +100,7 @@ try{
  scenario={status:200,body:tokenResponse,delay:11500};requests=[];const start=Date.now();await failure('exchangeCode',exchange,0,'transport_error');assert.ok(Date.now()-start>=9000&&Date.now()-start<11500+(command[0]==='go'?2000:0),'10s timeout');assert.equal(requests.length,1);
  scenario={status:200,body:tokenResponse,bodyDelay:11500};requests=[];const bodyStart=Date.now();const bodyTimeout=await run('exchangeCode',exchange);assert.equal(bodyTimeout.ok,false);assert.ok(['transport_error','protocol_error'].includes(bodyTimeout.error.code));assert.ok(Date.now()-bodyStart>=9000&&Date.now()-bodyStart<11500+(command[0]==='go'?2000:0),'10s body timeout');assert.equal(requests.length,1);count++;
   console.log('PASS '+count+' conformance cases (helpers, wire, schemas, errors, redirects, no retries, 10s timeout)');
-  const expected=[...Object.keys(contract.operations),'pkceChallenge','createTransaction','authorizationUrl','validateCallback'].sort();
+   const expected=[...Object.keys(contract.operations),'pkceChallenge','createTransaction','authorizationUrl','validateCallback','startLogin','completeLogin','getProfile','getProviders','revokeProfileToken','createLoginAttempt','createLoginURL','validateLoginCallback'].sort();
   assert.deepEqual([...exercised].sort(),expected,'100% public operation/helper execution');
   if(process.env.SDK_COVERAGE_REPORT)await writeFile(process.env.SDK_COVERAGE_REPORT,JSON.stringify({kind:'method-execution',expected,exercised:[...exercised].sort(),percent:100,cases:count})+'\n');
 }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

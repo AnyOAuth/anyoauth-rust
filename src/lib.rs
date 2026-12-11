@@ -244,7 +244,7 @@ impl Client {
             return Err(invalid());
         }
         let http = reqwest::blocking::Client::builder()
-            .user_agent("AnyOAuth-rust/0.1.0")
+            .user_agent("AnyOAuth-rust/0.2.0")
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -285,6 +285,12 @@ impl Client {
         ]);
         Ok(u.into())
     }
+    pub fn create_login_session(&self, p: &Value) -> Result<Value, Error> {
+        self.call("createLoginSession", p)
+    }
+    pub fn login_result(&self, p: &Value) -> Result<Value, Error> {
+        self.call("loginResult", p)
+    }
     pub fn exchange_code(&self, p: &Value) -> Result<Value, Error> {
         self.call("exchangeCode", p)
     }
@@ -297,6 +303,56 @@ impl Client {
     pub fn providers(&self, p: &Value) -> Result<Value, Error> {
         self.call("providers", p)
     }
+    pub fn start_login(&self, p: &Value) -> Result<Value, Error> {
+        if !validate(schema("StartLoginParameters"), p) {
+            return Err(invalid());
+        }
+        let transaction = create_transaction()?;
+        let attempt = json!({"sessionKey":transaction["state"],"redirectUri":p["redirectUri"],"expiresAt":transaction["expiresAt"]});
+        let response=self.create_login_session(&json!({"sessionKey":attempt["sessionKey"],"provider":p["provider"],"redirectUri":p["redirectUri"]}))?;
+        Ok(json!({"url":response["authorization_url"],"loginAttempt":attempt}))
+    }
+    pub fn complete_login(&self, p: &Value) -> Result<Value, Error> {
+        if !validate(schema("CompleteLoginParameters"), p) {
+            return Err(invalid());
+        }
+        let attempt = &p["loginAttempt"];
+        if attempt["expiresAt"].as_f64().unwrap() <= now() as f64 {
+            return Err(invalid());
+        }
+        let result = self.login_result(
+            &json!({"sessionKey":attempt["sessionKey"],"redirectUri":attempt["redirectUri"]}),
+        )?;
+        let name = match result["status"].as_str() {
+            Some("pending") => "PendingLogin",
+            Some("succeeded") => "CompletedLogin",
+            Some("failed") => "FailedLogin",
+            _ => return Err(error(200, "protocol_error", "Invalid login result")),
+        };
+        if !validate(schema(name), &result) {
+            return Err(error(200, "protocol_error", "Invalid login result"));
+        }
+        Ok(result)
+    }
+    pub fn get_profile(&self, p: &Value) -> Result<Value, Error> {
+        self.profile(p)
+    }
+    pub fn get_providers(&self, p: &Value) -> Result<Value, Error> {
+        self.providers(p)
+    }
+    pub fn revoke_profile_token(&self, p: &Value) -> Result<Value, Error> {
+        self.revoke(p)
+    }
+    pub fn create_login_attempt(&self, _p: &Value) -> Result<Value, Error> {
+        create_transaction()
+    }
+    pub fn create_login_url(&self, p: &Value) -> Result<String, Error> {
+        self.authorization_url(p)
+    }
+    pub fn validate_login_callback(&self, p: &Value) -> Result<Value, Error> {
+        validate_callback(p)
+    }
+
     fn call(&self, name: &str, p: &Value) -> Result<Value, Error> {
         let op = &contract()["operations"][name];
         let method = reqwest::Method::from_bytes(op["method"].as_str().unwrap().as_bytes())

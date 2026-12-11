@@ -20,10 +20,20 @@ fn run() -> Result<Value, Error> {
         v["clientSecret"].as_str().unwrap_or(""),
     )?;
     match v["action"].as_str().unwrap_or("") {
+        "createLoginSession" => c.create_login_session(p),
+        "loginResult" => c.login_result(p),
         "exchangeCode" => c.exchange_code(p),
         "profile" => c.profile(p),
         "revoke" => c.revoke(p),
         "providers" => c.providers(p),
+        "startLogin" => c.start_login(p),
+        "completeLogin" => c.complete_login(p),
+        "getProfile" => c.get_profile(p),
+        "getProviders" => c.get_providers(p),
+        "revokeProfileToken" => c.revoke_profile_token(p),
+        "createLoginAttempt" => c.create_login_attempt(p),
+        "createLoginURL" => c.create_login_url(p).map(|s| json!(s)),
+        "validateLoginCallback" => c.validate_login_callback(p),
         "pkceChallenge" => {
             pkce_challenge(p["codeVerifier"].as_str().unwrap_or("")).map(|s| json!(s))
         }
